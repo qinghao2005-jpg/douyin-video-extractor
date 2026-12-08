@@ -201,6 +201,46 @@ public final class DouyinParser {
         return null;
     }
 
+    /** 走官方 web 图集接口，返回素材列表 + 标题（动图自带视频地址） */
+    public static final class ApiResult {
+        public String title = "抖音作品";
+        public java.util.List<MediaItem> items = new java.util.ArrayList<MediaItem>();
+    }
+
+    public static ApiResult parseBySlides(String awemeId, String ua) throws Exception {
+        ApiResult r = new ApiResult();
+        String u = "https://www.douyin.com/web/api/v2/aweme/slidesinfo/?aweme_ids=%5B"
+                + awemeId + "%5D&aid=6383&device_platform=webapp&version_code=170400";
+        HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
+        c.setInstanceFollowRedirects(true);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
+        c.setRequestProperty("User-Agent", ua);
+        c.setRequestProperty("Referer", "https://www.douyin.com/");
+        int code = c.getResponseCode();
+        if (code != 200) throw new IOException("HTTP " + code);
+        InputStream in = c.getInputStream();
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] b = new byte[8192];
+        int n;
+        while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+        try { in.close(); } catch (Exception ignored) {}
+        c.disconnect();
+        String json = new String(bo.toByteArray(), "UTF-8");
+        r.title = titleOf(json);
+        try {
+            r.items = itemsFromJson(json, awemeId);
+        } catch (Exception ignored) {
+        }
+        if (r.items.isEmpty()) {
+            try {
+                r.items = itemsFromJson(json, null);
+            } catch (Exception ignored) {
+            }
+        }
+        return r;
+    }
+
     /** 从分享链接里取作品 id */
     public static String idOf(String url) {
         if (url == null) return null;
@@ -240,6 +280,18 @@ public final class DouyinParser {
             return out; // 拿到了别的作品，别将就
         }
         if (target != null) payload = target;
+        JSONObject mainVideo = payload instanceof JSONObject
+                ? ((JSONObject) payload).optJSONObject("video") : null;
+        String mainPlay = videoPlay(mainVideo);
+        String mainCoverUri = null;
+        if (mainVideo != null) {
+            JSONObject cov = mainVideo.optJSONObject("cover");
+            if (cov != null) mainCoverUri = cov.optString("uri", null);
+            if (mainCoverUri == null) {
+                JSONObject oc = mainVideo.optJSONObject("origin_cover");
+                if (oc != null) mainCoverUri = oc.optString("uri", null);
+            }
+        }
         JSONArray imgs = findImages(payload, 0);
         if (imgs != null && imgs.length() > 0) {
             for (int i = 0; i < imgs.length(); i++) {
@@ -248,7 +300,17 @@ public final class DouyinParser {
                 MediaItem m = new MediaItem();
                 m.thumb = firstOf(o.optJSONArray("url_list"));
                 JSONObject v = o.optJSONObject("video");
-                String play = v == null ? null : searchPlay(v, 0);
+                String play = videoPlay(v);
+                if (play == null) play = deepPlayAddr(o, 0);
+                // 实况/动图：图片对象里带 video_publish_* / video_source_* 尺寸字段，
+                // 视频地址在作品顶层 video 里
+                JSONObject rlp = o.optJSONObject("resolution_log_param");
+                boolean live = rlp != null && (rlp.has("video_publish_width")
+                        || rlp.has("video_source_width") || rlp.has("video_publish_height"));
+                if (!live) {
+                    live = o.has("video_publish_width") || o.has("video_source_width");
+                }
+                if (live && play == null) play = mainPlay;
                 if (play != null) {
                     m.kind = MediaItem.ANIM;
                     m.url = dewatermark(play);
@@ -262,7 +324,10 @@ public final class DouyinParser {
             }
         }
         if (out.isEmpty()) {
-            String play = searchPlay(payload, 0);
+            JSONObject mv = payload instanceof JSONObject
+                    ? ((JSONObject) payload).optJSONObject("video") : null;
+            String play = videoPlay(mv);
+            if (play == null) play = searchPlay(payload, 0);
             if (isMusic(play)) play = null;
             if (play != null) {
                 MediaItem m = new MediaItem();
@@ -488,6 +553,55 @@ public final class DouyinParser {
             }
         }
         return -1;
+    }
+
+    /** 只取视频对象的 play_addr，别把里面的配乐 mp3 当成视频 */
+    private static String videoPlay(JSONObject video) {
+        if (video == null) return null;
+        String u = playOf(video.optJSONObject("play_addr"));
+        if (u == null) u = playOf(video.optJSONObject("play_addr_h264"));
+        if (u == null) u = playOf(video.optJSONObject("play_addr_265"));
+        if (u == null) u = playOf(video.optJSONObject("download_addr"));
+        if (u != null && isMusic(u)) u = null;
+        return u;
+    }
+
+    private static String playOf(JSONObject o) {
+        if (o == null) return null;
+        String u = firstOf(o.optJSONArray("url_list"));
+        if (u != null) return u;
+        String uri = o.optString("uri", null);
+        if (uri != null && uri.length() > 10) {
+            return "https://aweme.snssdk.com/aweme/v1/play/?video_id=" + uri + "&ratio=1080p&line=0";
+        }
+        return null;
+    }
+
+    /** 只在 play_addr 里找地址，避免把图片 url_list 当成视频 */
+    private static String deepPlayAddr(Object node, int depth) {
+        if (node == null || depth > 8) return null;
+        if (node instanceof JSONObject) {
+            JSONObject j = (JSONObject) node;
+            JSONObject pa = j.optJSONObject("play_addr");
+            if (pa != null) {
+                String u = firstOf(pa.optJSONArray("url_list"));
+                if (u != null) return u;
+            }
+            for (java.util.Iterator<String> it = j.keys(); it.hasNext(); ) {
+                Object v = j.opt(it.next());
+                if (v instanceof JSONObject || v instanceof JSONArray) {
+                    String r = deepPlayAddr(v, depth + 1);
+                    if (r != null) return r;
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) {
+                String r = deepPlayAddr(a.opt(i), depth + 1);
+                if (r != null) return r;
+            }
+        }
+        return null;
     }
 
     private static String searchPlay(Object node, int depth) {

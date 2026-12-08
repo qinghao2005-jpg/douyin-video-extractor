@@ -336,6 +336,11 @@ public class MainActivity extends Activity {
 
         btnSave.setOnClickListener(v -> save());
 
+        btnCopy.setOnLongClickListener(v -> {
+            dumpCapture();
+            return true;
+        });
+
         btnCopy.setOnClickListener(v -> {
             if (current == null) return;
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -500,7 +505,9 @@ public class MainActivity extends Activity {
                 value -> {
                     if (value == null || value.length() < 40) return;
                     String json = unquoteJs(value);
-                    if (json.contains("play_addr") && capturedJson == null) capturedJson = json;
+                    if (capturedJson == null && (json.contains("play_addr")
+                            || json.contains("aweme_detail")
+                            || json.contains("\"images\""))) capturedJson = json;
                 });
     }
 
@@ -538,6 +545,37 @@ public class MainActivity extends Activity {
         btnSave.setEnabled(false);
         btnCopy.setEnabled(false);
         log("parse " + link);
+        if (targetId != null) {
+            setBusy(true, "正在解析…");
+            final String id = targetId;
+            pool.execute(() -> {
+                DouyinParser.ApiResult r = null;
+                try {
+                    r = DouyinParser.parseBySlides(id, UA);
+                } catch (Exception e) {
+                    log("api fail " + e.getMessage());
+                }
+                final DouyinParser.ApiResult res = r;
+                ui.post(() -> {
+                    if (res != null && !res.items.isEmpty()) {
+                        parsing = false;
+                        showItems(res.title, res.items);
+                        if (wv != null) wv.loadUrl("about:blank");
+                    } else {
+                        startWebParse(link);
+                    }
+                });
+            });
+            return;
+        }
+        startWebParse(link);
+    }
+
+    /** 接口走不通时再用 WebView 抓页面 */
+    private void startWebParse(String link) {
+        parsing = true;
+        ticks = 0;
+        log("web parse " + link);
         setBusy(true, "正在打开分享页，等播放地址…");
         if (wv != null) wv.loadUrl(link);
         ui.removeCallbacks(poll);
@@ -1170,6 +1208,44 @@ public class MainActivity extends Activity {
         FileOutputStream fos = new FileOutputStream(f);
         fos.write(s.getBytes("UTF-8"));
         fos.close();
+    }
+
+    /** 调试：把抓到的接口 JSON 导出到「下载」目录，方便排查 */
+    private void dumpCapture() {
+        if ((capturedJson == null || capturedJson.length() < 20) && captures.isEmpty()) {
+            toast("没有抓到接口数据");
+            return;
+        }
+        try {
+            OutputStream os = null;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues cv = new ContentValues();
+                cv.put("_display_name", "dy-capture-" + System.currentTimeMillis() + ".json");
+                cv.put("mime_type", "application/json");
+                cv.put("relative_path", "Download/");
+                Uri uri = getContentResolver().insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri != null) os = getContentResolver().openOutputStream(uri);
+            }
+            if (os == null) {
+                File f = new File(getExternalFilesDir(null), "dy-capture.json");
+                os = new FileOutputStream(f);
+            }
+            StringBuilder all = new StringBuilder();
+            all.append("# capturedJson=").append(capturedJson == null ? "null" : capturedJson.length()).append("\n");
+            all.append("# captures=").append(captures.size()).append("\n");
+            if (capturedJson != null) all.append(capturedJson).append("\n");
+            synchronized (captures) {
+                for (int i = 0; i < captures.size(); i++) {
+                    all.append("\n### capture ").append(i).append("\n").append(captures.get(i)).append("\n");
+                }
+            }
+            os.write(all.toString().getBytes("UTF-8"));
+            os.close();
+            toast("已导出到 下载/（" + all.length() + " 字）");
+        } catch (Exception e) {
+            toast("导出失败：" + e.getMessage());
+        }
     }
 
     private OutputStream openOutput(String fileName, boolean image) throws Exception {
