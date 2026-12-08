@@ -201,6 +201,23 @@ public final class DouyinParser {
         return null;
     }
 
+    /** 展开短链，拿到最终地址里的作品 id */
+    public static String resolveId(String link, String ua) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(link).openConnection();
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent", ua);
+            c.getResponseCode();
+            String finalUrl = c.getURL().toString();
+            c.disconnect();
+            return idOf(finalUrl);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** 走官方 web 图集接口，返回素材列表 + 标题（动图自带视频地址） */
     public static final class ApiResult {
         public String title = "抖音作品";

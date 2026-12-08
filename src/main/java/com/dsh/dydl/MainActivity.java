@@ -545,13 +545,15 @@ public class MainActivity extends Activity {
         btnSave.setEnabled(false);
         btnCopy.setEnabled(false);
         log("parse " + link);
-        if (targetId != null) {
+        {
             setBusy(true, "正在解析…");
-            final String id = targetId;
+            final String link2 = link;
             pool.execute(() -> {
+                String id = targetId;
+                if (id == null) id = DouyinParser.resolveId(link2, UA);
                 DouyinParser.ApiResult r = null;
                 try {
-                    r = DouyinParser.parseBySlides(id, UA);
+                    if (id != null) r = DouyinParser.parseBySlides(id, UA);
                 } catch (Exception e) {
                     log("api fail " + e.getMessage());
                 }
@@ -568,7 +570,6 @@ public class MainActivity extends Activity {
             });
             return;
         }
-        startWebParse(link);
     }
 
     /** 接口走不通时再用 WebView 抓页面 */
